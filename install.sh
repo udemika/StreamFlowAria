@@ -5207,6 +5207,18 @@ def _normalize_channel_match_key(raw: str) -> str:
     return s
 
 
+def _channel_match_keys(raw: str) -> List[str]:
+    """Return both exact normalized channel key and resolution-stripped key (so 'Матч Боец' matches 'МАТЧ! БОЕЦ HD')."""
+    nk = _normalize_channel_match_key(raw)
+    if not nk:
+        return []
+    keys = [nk]
+    stripped = re.sub(r"(?:fhd|uhd|hd|sd|4k|tv)+$", "", nk)
+    if stripped and len(stripped) >= 3 and stripped not in keys:
+        keys.append(stripped)
+    return keys
+
+
 def _rewrite_remote_url_host(raw_url: str, rhost: str) -> str:
     """Rewrite loopback/wildcard hostnames in remote HTTP/HTTPS stream URLs to the remote node IP.
     Non-HTTP schemes (e.g. dvb://, udp://, rtp://, srt://, file://) are local to the remote server and return empty string."""
@@ -5249,55 +5261,24 @@ def _build_cluster_stream_inputs(
     srv_type: str = "auto",
     remote_cfg: Optional[dict] = None,
 ) -> List[str]:
-    """Build ordered failover inputs for a remote cluster stream (matching astron/astrag_backend.py & Astra Cesbo):
-    1) Direct stream from the remote node (/play/<id> with ?token=... resolved from remote_cfg['users'] or stream token)
+    """Build ordered failover inputs for a remote cluster stream (matching /opt/astrag/astrag_backend.py & Astra Cesbo):
+    1) Direct stream from the remote node (/play/<id> with ?token=... or ?auth=user:pass)
     2) External HTTP/HTTPS output links of the remote channel (with 0/127.0.0.1/0.0.0.0 rewritten to rhost)
     3) Original HTTP/HTTPS input links of the remote channel as deep fallback (local dvb://, udp://, srt:// are ignored)
     """
     orig_id = str(rs.get("id") or rs.get("name") or "").strip()
     rhost = str(rhost or "").strip()
-    user = (rlogin or ruser or "").strip()
-    rcfg = remote_cfg if isinstance(remote_cfg, dict) else {}
-    rsettings = rcfg.get("settings") if isinstance(rcfg.get("settings"), dict) else {}
-    rauth = rcfg.get("auth") if isinstance(rcfg.get("auth"), dict) else {}
-    rusers = rcfg.get("users") if isinstance(rcfg.get("users"), dict) else {}
+    if not orig_id or not rhost:
+        return []
 
-    play_token = ""
-    if rauth.get("enable") or rsettings.get("http_play_users") or rusers:
-        if user and isinstance(rusers.get(user), dict) and rusers[user].get("token"):
-            play_token = str(rusers[user]["token"]).strip()
-        else:
-            for uinfo in rusers.values():
-                if isinstance(uinfo, dict) and uinfo.get("enable", True) not in (False, 0, "0", "false") and uinfo.get("token"):
-                    play_token = str(uinfo["token"]).strip()
-                    break
-    if not play_token:
-        play_token = str(rs.get("http_play_token") or rs.get("token") or "").strip()
-
-    p_port = int(rsettings.get("http_play_port") or play_port or rcfg.get("http_port") or rport or 8000)
-
-    q_suffix = play_auth
-    if not q_suffix:
-        if play_token:
-            q_suffix = f"?token={play_token}"
-        elif bool(rs.get("http_play_users")) and user:
-            q_suffix = f"?auth={user}:{rpass}" if rpass else f"?auth={user}"
-
-    play_url = ""
-    if orig_id and rhost and p_port:
-        if str(srv_type or "").lower() == "flussonic":
-            play_url = f"http://{rhost}:{p_port}/{orig_id}/mpegts{q_suffix}"
-        else:
-            play_url = f"http://{rhost}:{p_port}/play/{orig_id}{q_suffix}"
-
+    raw_outputs = rs.get("output") or []
+    if isinstance(raw_outputs, str):
+        raw_outputs = [raw_outputs]
     out_urls: List[str] = []
     if rs.get("direct_url"):
         rw_d = _rewrite_remote_url_host(str(rs["direct_url"]), rhost)
         if rw_d and rw_d not in out_urls:
             out_urls.append(rw_d)
-    raw_outputs = rs.get("output") or []
-    if isinstance(raw_outputs, str):
-        raw_outputs = [raw_outputs]
     if isinstance(raw_outputs, list):
         for out_u in raw_outputs:
             if isinstance(out_u, str):
@@ -5305,20 +5286,75 @@ def _build_cluster_stream_inputs(
                 if rw and rw not in out_urls:
                     out_urls.append(rw)
 
-    in_urls: List[str] = []
     raw_inputs = rs.get("input") or rs.get("inputs") or []
     if isinstance(raw_inputs, str):
         raw_inputs = [raw_inputs]
-    if isinstance(raw_inputs, list):
-        for in_u in raw_inputs:
-            if isinstance(in_u, str):
-                rw = _rewrite_remote_url_host(in_u, rhost)
-                if rw and rw not in in_urls:
-                    in_urls.append(rw)
+    clean_raw_inputs = [u.strip() for u in (raw_inputs if isinstance(raw_inputs, list) else []) if isinstance(u, str) and u.strip()]
+    if clean_raw_inputs and all(u.lower().startswith("exec://") for u in clean_raw_inputs):
+        return []
+
+    in_urls: List[str] = []
+    for in_u in clean_raw_inputs:
+        rw = _rewrite_remote_url_host(in_u, rhost)
+        if rw and rw not in in_urls:
+            in_urls.append(rw)
+
+    # Skip Astra Cesbo MPTS / satellite transponder scan helper streams (e.g. 11823RH with dvb://a001#cas and no pnr=)
+    if str(rs.get("type") or "spts").strip().lower() == "mpts" and not out_urls and not in_urls:
+        return []
+    dvb_inputs = [u for u in clean_raw_inputs if u.lower().startswith("dvb://")]
+    if dvb_inputs and not any("pnr=" in u.lower() for u in dvb_inputs) and not out_urls and not in_urls:
+        return []
+
+    user = (rlogin or ruser or "").strip()
+    rcfg = remote_cfg if isinstance(remote_cfg, dict) else {}
+    rsettings = rcfg.get("settings") if isinstance(rcfg.get("settings"), dict) else {}
+    rauth = rcfg.get("auth") if isinstance(rcfg.get("auth"), dict) else {}
+    rusers = rcfg.get("users") if isinstance(rcfg.get("users"), dict) else {}
+
+    p_port = int(rsettings.get("http_play_port") or play_port or rcfg.get("http_port") or rport or 8000)
+
+    q_suffix = play_auth
+    fallback_token_q = ""
+    if not q_suffix:
+        if rauth.get("enable") or rsettings.get("http_play_users") or rusers:
+            if user and isinstance(rusers.get(user), dict) and rusers[user].get("token"):
+                q_suffix = f"?token={str(rusers[user]['token']).strip()}"
+            elif user and rpass:
+                q_suffix = f"?auth={user}:{rpass}"
+                for uinfo in rusers.values():
+                    if isinstance(uinfo, dict) and uinfo.get("enable", True) not in (False, 0, "0", "false") and uinfo.get("token"):
+                        fallback_token_q = f"?token={str(uinfo['token']).strip()}"
+                        break
+            else:
+                for uinfo in rusers.values():
+                    if isinstance(uinfo, dict) and uinfo.get("enable", True) not in (False, 0, "0", "false") and uinfo.get("token"):
+                        q_suffix = f"?token={str(uinfo['token']).strip()}"
+                        break
+        if not q_suffix:
+            st_tok = str(rs.get("http_play_token") or rs.get("token") or "").strip()
+            if st_tok:
+                q_suffix = f"?token={st_tok}"
+            elif bool(rs.get("http_play_users")) and user:
+                q_suffix = f"?auth={user}:{rpass}" if rpass else f"?auth={user}"
+
+    play_url = ""
+    fallback_play_url = ""
+    if orig_id and rhost and p_port:
+        if str(srv_type or "").lower() == "flussonic":
+            play_url = f"http://{rhost}:{p_port}/{orig_id}/mpegts{q_suffix}"
+        else:
+            play_url = f"http://{rhost}:{p_port}/play/{orig_id}{q_suffix}"
+            if fallback_token_q and fallback_token_q != q_suffix:
+                fallback_play_url = f"http://{rhost}:{p_port}/play/{orig_id}{fallback_token_q}"
 
     candidates: List[str] = []
     http_play_enabled = bool(rsettings.get("http_play_stream") or rsettings.get("http_play_hls") or not rsettings)
-    ordered = [play_url, *out_urls, *in_urls] if http_play_enabled else [*out_urls, play_url, *in_urls]
+    ordered = (
+        [play_url, fallback_play_url, *out_urls, *in_urls]
+        if http_play_enabled
+        else [*out_urls, play_url, fallback_play_url, *in_urls]
+    )
     for u in ordered:
         if u and u not in candidates:
             candidates.append(u)
