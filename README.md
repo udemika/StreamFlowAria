@@ -2,7 +2,7 @@
 
 <p align="center">
   <b>Высокопроизводительный сервер потокового вещания IPTV / OTT на языке Rust для Ubuntu 22.04 LTS и Ubuntu 24.04 LTS</b><br/>
-  Нативный Rust-движок <b>AstraG (Astrika Core)</b> + опциональный <b>FFmpeg</b> • Zero-Copy RAM-буфер • Мульти-источники с Failover • Кластер On-Demand Relay • Архив DVR
+  Нативный Rust-движок <b>AstraG (Astrika Core)</b> + опциональный <b>FFmpeg (built-in)</b> • Zero-Copy RAM-буфер • Кластер On-Demand Relay • EPG/XMLTV • DRM ClearKey / HLS AES-128 • DVB/V4L2/DeckLink Capture
 </p>
 
 ---
@@ -57,6 +57,20 @@
 
 ### 6. Телеметрия Pulse в реальном времени
 - Нативный мониторинг Linux (`/proc/stat`, `/proc/meminfo`, `/proc/net/dev`, `statvfs`) без сторонних утилит: графики `IN / OUT Mbps`, `CPU %`, `RAM %`, `SHM MB` и свободного места DVR.
+
+### 7. Электронный программный гид EPG / XMLTV (`strivex.rs`)
+- Импорт телепрограммы XMLTV из URL (включая сжатые `.xml.gz`), локального файла или быстрая генерация тестового XMLTV прямо из веб-панели.
+- Публичная выдача `/epg.xml` и `/epg.xmltv` с автоматической пропиской `x-tvg-url` в заголовке общего плейлиста `/playlist.m3u8`.
+- API текущих и ближайших передач для каждого канала (`/api/v3/epg/programme/<channel>`).
+
+### 8. DRM и шифрование потоков (ClearKey, HLS AES-128, FFmpeg DRM)
+- **ClearKey DRM**: генерация 128-бит ключей (с сохранением в `/etc/flustream/drm/clearkey`), выдача JWK/EME-лицензий по `GET/POST /drm/clearkey/<kid>` и `POST /drm/clearkey`.
+- **Нативный Rust HLS AES-128**: потоковое шифрование сегментов `.ts` (`AES-128-CBC` PKCS#7) на лету с автоматической инъекцией `#EXT-X-KEY` и выдачей ключа `/drm/hls_key/<stream>` (работает как с движком `AstraG`, так и с `FFmpeg`), плюс генерация `.keyinfo` файлов в `/etc/flustream/drm/hlsaes/`.
+- **FFmpeg DRM (`FfmpegDrmIntegration`)**: проверка поддержки шифрования и генератор аргументов `-hls_enc 1 -hls_enc_key ...` через `/api/v3/drm/ffmpeg/args`.
+
+### 9. Карты и устройства захвата (`DVB / V4L2 / Blackmagic DeckLink`)
+- Автоматическое сканирование интерфейсов `/dev/dvb/adapter*`, `/dev/video*` и плат `Blackmagic DeckLink` (`POST /api/v3/capture/scan`).
+- Запуск и остановка захвата напрямую в поток StreamFlow Aria через веб-панель (`v4l2://`, `decklink://`, `dvb://`).
 
 ---
 
@@ -116,6 +130,8 @@ sudo journalctl -u flustream -f
 | `/opt/flustream/streamflow-aria` | Единый скомпилированный Rust-сервер **StreamFlow Aria** со встроенным движком **Astrika/AstraG** и веб-интерфейсом |
 | `/etc/flustream/streams.json` | Хранилище потоков, кластерных узлов и настроек (полная совместимость со старыми версиями) |
 | `/etc/flustream/flustream.conf` | Текстовая конфигурация потоков и настроек (редактируется из веб-панели) |
+| `/etc/flustream/drm/` | Хранилище ключей ClearKey (`clearkey/*.json`), HLS AES-128 (`.key`, `.keyinfo`) и `drm_state.json` |
 | `/dev/shm/flustream/` | RAM-буфер для потоков в режиме `FFmpeg` (`tmpfs`) |
 | `/var/lib/flustream/dvr/` | Дисковое хранилище архива передач (DVR) |
+| `/var/lib/flustream/epg/` | Кэш и экспортированный XMLTV-гид (`epg.xmltv`) |
 | `/etc/systemd/system/flustream.service` | Unit-файл службы `systemd` |
