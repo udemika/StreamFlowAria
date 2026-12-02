@@ -63,10 +63,11 @@
 - Публичная выдача `/epg.xml` и `/epg.xmltv` с автоматической пропиской `x-tvg-url` в заголовке общего плейлиста `/playlist.m3u8`.
 - API текущих и ближайших передач для каждого канала (`/api/v3/epg/programme/<channel>`).
 
-### 8. DRM и шифрование потоков (ClearKey, HLS AES-128, FFmpeg DRM)
-- **ClearKey DRM**: генерация 128-бит ключей (с сохранением в `/etc/flustream/drm/clearkey`), выдача JWK/EME-лицензий по `GET/POST /drm/clearkey/<kid>` и `POST /drm/clearkey`.
+### 8. DRM и шифрование потоков (ClearKey, DASH CENC, HLS AES-128, FFmpeg DRM)
+- **Входящий ClearKey / MPEG-DASH CENC**: расшифровка защищённых `.mpd` (через `-cenc_decryption_key`) и `.m3u8` потоков на уровне источника: поддержка `32-hex`, UUID, base64url, пар `kid:key`, автовыбор по `default_KID` из MPD, а также ClearKey License URL (`GET` и EME `POST {"kids":[...],"type":"temporary"}`) с кэшированием на 600 сек. Встроена кнопка проверки ClearKey и автоустановки верифицированной по SHA-256 сборки **FFmpeg 8.1.3 (BtbN GPL)**.
+- **Исходящий ClearKey DRM**: генерация 128-бит ключей (с сохранением в `/etc/flustream/drm/clearkey`), выдача JWK/EME-лицензий по `GET/POST /drm/clearkey/<kid>` и `POST /drm/clearkey`.
 - **Нативный Rust HLS AES-128**: потоковое шифрование сегментов `.ts` (`AES-128-CBC` PKCS#7) на лету с автоматической инъекцией `#EXT-X-KEY` и выдачей ключа `/drm/hls_key/<stream>` (работает как с движком `AstraG`, так и с `FFmpeg`), плюс генерация `.keyinfo` файлов в `/etc/flustream/drm/hlsaes/`.
-- **FFmpeg DRM (`FfmpegDrmIntegration`)**: проверка поддержки шифрования и генератор аргументов `-hls_enc 1 -hls_enc_key ...` через `/api/v3/drm/ffmpeg/args`.
+- **FFmpeg DRM (`FfmpegDrmIntegration`)**: проверка поддержки `-cenc_decryption_key` (`demuxer=dash`) и генератор аргументов `-hls_enc 1 -hls_enc_key ...` через `/api/v3/drm/ffmpeg/args`.
 
 ### 9. Карты и устройства захвата (`DVB / V4L2 / Blackmagic DeckLink`)
 - Автоматическое сканирование интерфейсов `/dev/dvb/adapter*`, `/dev/video*` и плат `Blackmagic DeckLink` (`POST /api/v3/capture/scan`).
